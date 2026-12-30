@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>复核记录 · 低空产业分类复核台</title>
+<link rel="stylesheet" href="assets/prototype.css">
+</head>
+<body>
+<main class="main" id="root"></main>
+
+<script src="assets/data.js"></script>
+<script src="assets/prototype.js"></script>
+<script>
+(function(){
+  const {D, esc, decisionTag, shell, loadState, packetModal, resetState, toast} = window.V2;
+  shell("reviews", '工作台 / <b>复核记录</b>');
+  const hist = loadState().history.slice().reverse();
+  const latest = loadState().decisions;
+  const latestCount = Object.keys(latest).length;
+
+  const rowsHtml = hist.length ? hist.map(r =>
+    '<tr><td class="nowrap"><a class="code" href="enterprise-detail.html?id=' + esc(r.demo_code) + '">' + esc(r.demo_code) + '</a></td>' +
+    '<td><b class="mono">' + esc(r.segment_code) + '</b> ' + esc(r.segment_name) + '</td>' +
+    '<td>' + esc(r.previous_decision) + ' → ' + decisionTag(r.decision) + '</td>' +
+    '<td>' + esc(r.action_type || "复核") + '</td>' +
+    '<td class="small">' + esc(r.reason || "—") + '</td>' +
+    '<td class="small">' + esc(r.reviewer || "—") + '</td>' +
+    '<td class="small nowrap">' + esc(r.reviewed_at || "—") + '</td>' +
+    '<td class="nowrap"><button class="btn btn-sm" data-packet="' + esc(r.demo_code) + '">证据包</button></td></tr>'
+  ).join("") : '<tr><td colspan="8"><div class="empty"><div class="empty-icon">◷</div>' +
+    '<div class="empty-title">暂无人工复核记录</div>' +
+    '<div>当前展示干净基线状态。在复核工作台保存判断后，每次修改均以追加方式记录在这里，支持查看前后变化。</div>' +
+    '<div style="margin-top:14px"><a class="btn btn-primary" href="workbench.html">前往复核工作台</a></div></div></td></tr>';
+
+  document.getElementById("root").innerHTML = `
+  <div class="page-head">
+    <div>
+      <h1 class="page-title">复核记录</h1>
+      <p class="page-desc">最新结论、历史修改与复核理由追溯 · 每次保存追加记录，不覆盖历史</p>
+    </div>
+    <div class="page-head-actions"><a class="btn" href="workbench.html">返回工作台</a></div>
+  </div>
+
+  <div class="kpi-grid" style="grid-template-columns:repeat(3,1fr)">
+    <div class="kpi primary"><div class="kpi-label">最新复核结论</div><div class="kpi-value">${latestCount}</div><div class="kpi-foot">条环节候选已形成人工记录</div></div>
+    <div class="kpi accent"><div class="kpi-label">历史修改记录</div><div class="kpi-value">${hist.length}</div><div class="kpi-foot">含原判定 → 新判定与复核理由</div></div>
+    <div class="kpi"><div class="kpi-label">证据包</div><div class="kpi-value" style="font-size:20px;padding-top:6px">JSON 预览</div><div class="kpi-foot">查看企业证据与当前判定</div></div>
+  </div>
+
+  <section class="card">
+    <div class="card-head"><h2 class="card-title">复核明细</h2><span class="card-sub">共 ${hist.length} 条修改记录</span></div>
+    <div class="card-body" style="padding:0">
+      <div class="table-wrap"><table>
+        <thead><tr><th>企业</th><th>环节候选</th><th>判定变化</th><th>操作类型</th><th>复核理由</th><th>复核人</th><th>时间</th><th>证据包</th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h2 class="card-title">追溯机制</h2><span class="card-sub">实现方式说明</span></div>
+    <div class="card-body">
+      <div class="kv-list">
+        <div class="kv-key">最新结论</div><div class="kv-val">按候选环节保存当前判定与理由，一个候选对应一份最新结论。</div>
+        <div class="kv-key">历史修改</div><div class="kv-val">每次保存追加一条记录，保留原判定、新判定、理由、复核人与时间；重复修订不会覆盖旧记录。</div>
+        <div class="kv-key">证据包</div><div class="kv-val">可按企业查看候选证据与当前判定；正式环境提供只读接口与 SHA-256 指纹。</div>
+        <div class="kv-key">演示重置</div><div class="kv-val">可在「使用说明」页清除本地记录，恢复干净基线。</div>
+      </div>
+      ${hist.length ? '<div style="margin-top:14px"><button class="btn" id="clear-history">清除本地演示记录</button></div>' : ""}
+    </div>
+  </section>`;
+
+  document.querySelectorAll("[data-packet]").forEach(b => b.onclick = () => packetModal(window.V2.byCode(b.dataset.packet)));
+  const clr = document.getElementById("clear-history");
+  if (clr) clr.onclick = () => { resetState(); toast("已清除本地复核记录"); location.reload(); };
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工作概览 · 低空产业分类复核台</title>
+<link rel="stylesheet" href="assets/prototype.css">
+</head>
+<body>
+<main class="main">
+  <div class="page-head">
+    <div>
+      <h1 class="page-title">工作概览</h1>
+      <p class="page-desc">快速掌握企业规模、算法判断分布与优先复核任务</p>
+    </div>
+    <div class="page-head-actions">
+      <a class="btn" href="enterprises.html">浏览企业数据库</a>
+      <a class="btn btn-primary" href="workbench.html">进入复核工作台 →</a>
+    </div>
+  </div>
+
+  <div class="kpi-grid" id="kpis"></div>
+
+  <div class="grid-2" style="margin-bottom:18px">
+    <section class="card">
+      <div class="card-head">
+        <h2 class="card-title">产业分类分布</h2>
+        <div class="segmented" id="dist-switch">
+          <button class="active" data-view="auto">自动分类结果</button>
+          <button data-view="text">文本匹配首选</button>
+        </div>
+      </div>
+      <div class="card-body" id="category-chart"></div>
+    </section>
+    <section class="card">
+      <div class="card-head"><h2 class="card-title">关键词与文本相似度对照</h2><span class="card-sub" id="agree-sub"></span></div>
+      <div class="card-body" id="agreement-chart"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <div class="card-head">
+      <h2 class="card-title">优先复核任务</h2>
+      <span class="card-sub" id="progress-line"></span>
+    </div>
+    <div class="card-body" style="padding:0">
+      <div style="padding:14px 18px;border-bottom:1px solid var(--border-light)">
+        <div class="notice compact" style="margin:0" id="metric-note"></div>
+      </div>
+      <div class="table-wrap"><table id="queue-table">
+        <thead><tr><th>优先级</th><th>企业</th><th>自动分类</th><th>待核原因</th><th>方法对照</th><th class="nowrap">证据数</th><th class="nowrap">操作</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </div>
+  </section>
+</main>
+
+<script src="assets/data.js"></script>
+<script src="assets/prototype.js"></script>
+<script>
+(function(){
+  const {D, esc, agreementTag, labelTag, shell, globalStats} = window.V2;
+  const s = D.stats, g = globalStats();
+  shell("overview", '工作台 / <b>工作概览</b>');
+
+  const kpis = [
+    {cls:"primary", label:"企业总量", val:s.enterprise_total, foot:"独立构造虚拟企业", href:"enterprises.html"},
+    {cls:"accent", label:"模拟专利证据", val:s.patent_total, foot:"覆盖 4 大类 / 12 环节 / 18 主题", href:"enterprises.html?patents=any"},
+    {cls:"warn", label:"算法待核", val:s.algo_pending, foot:"实际自动分类标签为待核", href:"workbench.html?queue=pending"},
+    {cls:"danger", label:"优先复核", val:s.priority_count, foot:"算法待核与方法冲突的并集", href:"workbench.html?queue=priority"}
+  ];
+  document.getElementById("kpis").innerHTML = kpis.map(k =>
+    '<div class="kpi ' + k.cls + ' clickable" data-href="' + k.href + '">' +
+    '<div class="kpi-label">' + k.label + '<span>→</span></div>' +
+    '<div class="kpi-value">' + k.val + '</div><div class="kpi-foot">' + k.foot + '</div></div>'
+  ).join("");
+  document.querySelectorAll(".kpi.clickable").forEach(el => el.onclick = () => location.href = el.dataset.href);
+
+  function bars(items) {
+    const max = Math.max(...items.map(x => x.v), 1);
+    return items.map((x, i) =>
+      '<div class="bar-row"><div class="bar-name" title="' + esc(x.k) + '">' + esc(x.k) + '</div>' +
+      '<div class="bar-track"><div class="bar-fill ' + (x.c || "") + '" style="width:' + (100 * x.v / max).toFixed(1) + '%"></div></div>' +
+      '<div class="bar-val">' + x.v + ' 家</div></div>'
+    ).join("");
+  }
+  function renderCategory(view) {
+    const items = view === "auto"
+      ? [
+          {k:"低空制造", v:s.auto_label_distribution["低空制造"] || 0, c:""},
+          {k:"低空运营", v:s.auto_label_distribution["低空运营"] || 0, c:"accent"},
+          {k:"低空基建与信息服务", v:s.auto_label_distribution["低空基建与信息服务"] || 0, c:""},
+          {k:"低空配套", v:s.auto_label_distribution["低空配套"] || 0, c:""},
+          {k:"待核", v:s.auto_label_distribution["待核"] || 0, c:"warn"},
+        ]
+      : [
+          {k:"低空制造", v:s.text_top_distribution["低空制造"] || 0, c:""},
+          {k:"低空运营", v:s.text_top_distribution["低空运营"] || 0, c:"accent"},
+          {k:"低空配套", v:s.text_top_distribution["低空配套"] || 0, c:""},
+          {k:"低空基建与信息服务", v:s.text_top_distribution["低空基建与信息服务"] || 0, c:""},
+        ];
+    const sum = items.reduce((a, x) => a + x.v, 0);
+    document.getElementById("category-chart").innerHTML = bars(items) +
+      '<div class="legend"><span>合计 <b>' + sum + '</b> 家 · ' +
+      (view === "auto" ? "经规则筛选后的实际业务分类结果，含待核" : "全部企业未经阈值过滤的文本匹配首选类别，不代表最终分类") +
+      '</span></div>';
+    document.querySelectorAll("#dist-switch button").forEach(b => b.classList.toggle("active", b.dataset.view === view));
+  }
+  document.querySelectorAll("#dist-switch button").forEach(b => b.onclick = () => renderCategory(b.dataset.view));
+  renderCategory("auto");
+
+  const ags = [
+    {k:"一致", v:s.agreement_distribution["一致"] || 0, c:""},
+    {k:"不一致（方法冲突）", v:s.agreement_distribution["不一致"] || 0, c:"danger"},
+    {k:"仅弱线索", v:s.agreement_distribution["仅弱线索"] || 0, c:"warn"},
+    {k:"无关键词候选", v:s.agreement_distribution["无关键词候选"] || 0, c:"neutral"},
+  ];
+  document.getElementById("agree-sub").textContent = "共 " + ags.reduce((a,x)=>a+x.v,0) + " 家企业";
+  document.getElementById("agreement-chart").innerHTML = bars(ags) +
+    '<div class="notice compact" style="margin:12px 0 0">' +
+    '无强关键词证据的 <b>' + s.threshold_fixed_count + '</b> 家企业直接进入人工待核，实际生效阈值显示为 <b>不适用</b>；' +
+    '0.2000 仅为全局参考阈值。</div>';
+
+  document.getElementById("progress-line").innerHTML =
+    '人工复核 <b>已处理 ' + g.processed + '/' + g.total + '</b> 条 · <b>已完成 ' + g.completed + '/' + g.total + '</b> 条 · 涉及 ' + g.enterprises + '/' + s.enterprise_total + ' 家企业';
+  document.getElementById("metric-note").innerHTML =
+    '<b>指标口径：</b>算法待核 <b>' + s.algo_pending + '</b> 家与方法冲突 <b>' + s.method_conflict + '</b> 家交集 <b>' +
+    s.conflict_pending_overlap + '</b> 家，并集为优先复核 <b>' + s.priority_count + '</b> 家（不可简单相加）。' +
+    '自动分类、多方法对照、人工复核为三套独立指标。';
+
+  document.querySelector("#queue-table tbody").innerHTML = s.priority_queue.map(r =>
+    '<tr><td class="nowrap"><span class="tag ' + (r.priority === "P0" ? "danger" : r.priority === "P1" ? "warn" : "neutral") + '">' +
+    r.priority + '</span></td>' +
+    '<td><a class="code" href="enterprise-detail.html?id=' + r.demo_code + '">' + r.demo_code + '</a> ' + esc(r.name) + '</td>' +
+    '<td>' + labelTag(r.label, r.label_text) + '</td>' +
+    '<td>' + esc(r.reason) + '</td>' +
+    '<td>' + agreementTag(r.agreement) + '</td>' +
+    '<td class="score">' + r.evidence_count + '</td>' +
+    '<td class="nowrap"><a class="btn btn-sm btn-primary" href="workbench.html?id=' + r.demo_code + '">开始复核</a></td></tr>'
+  ).join("");
+})();
+</script>
+</body>
+</html>

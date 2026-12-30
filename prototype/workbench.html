@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>复核工作台 · 低空产业分类复核台</title>
+<link rel="stylesheet" href="assets/prototype.css">
+</head>
+<body>
+<main class="main">
+  <div class="page-head">
+    <div>
+      <h1 class="page-title">企业证据复核</h1>
+      <p class="page-desc">三栏式工作台 · 企业级选任务、环节级保存判断 · 支持连续复核与断点恢复</p>
+    </div>
+    <div class="page-head-actions">
+      <span id="global-progress" class="tag info"></span>
+      <a class="btn" href="enterprises.html">← 返回企业数据库</a>
+    </div>
+  </div>
+  <div id="error-box"></div>
+  <div class="workbench" id="wb"></div>
+</main>
+
+<script src="assets/data.js"></script>
+<script src="assets/prototype.js"></script>
+<script>
+(function(){
+  const V = window.V2, {D, esc, agreementTag, labelTag, statusTag, decisionTag, highlightScope,
+    shell, toast, packetModal, queueCodes, queueEnterprises, loadState, saveState, getDecision,
+    getDecisionRecord, recordDecision, updateSession, enterpriseStats, globalStats, queueStats,
+    DEFINITE, isDefinite, isDeferred} = V;
+  shell("workbench", '工作台 / <b>复核工作台</b>');
+
+  const rawId = V.q("id", ""), rawCand = V.q("cand", ""), rawQueue = V.q("queue", "");
+  const st = loadState(), sess = st.session;
+  const err = document.getElementById("error-box");
+  const wb = document.getElementById("wb");
+
+  let error = "", queueKey = "", code = "", cand = "";
+  if (rawId !== "") {
+    if (!V.byCode(rawId)) error = "企业不存在：未找到编号 " + rawId + " 对应的企业，请返回企业数据库重新选择。";
+    else {
+      code = rawId;
+      queueKey = (rawQueue && D.stats.queues[rawQueue]) ? rawQueue
+        : (queueCodes(sess.current_queue).includes(rawId) ? sess.current_queue : "all");
+    }
+  } else {
+    queueKey = (rawQueue && D.stats.queues[rawQueue]) ? rawQueue
+      : (D.stats.queues[sess.current_queue] ? sess.current_queue : D.stats.default_queue);
+    const list = queueEnterprises(queueKey);
+    code = list.some(e => e.demo_code === sess.current_code) ? sess.current_code : (list[0] ? list[0].demo_code : "");
+  }
+
+  if (!error && rawCand !== "") {
+    const found = V.byCand(rawCand);
+    if (!found) error = "候选环节不存在：未找到编号 " + rawCand + " 对应的候选环节。";
+    else if (found.ent.demo_code !== code) error = "候选环节与当前企业不匹配：" + rawCand + " 不属于 " + code + "。";
+    else cand = rawCand;
+  }
+  if (!error) {
+    const ent = V.byCode(code);
+    if (!ent) error = "无法定位企业：" + code;
+    else {
+      const savedCand = sess.current_code === code && ent.candidates.some(c => String(c.source_row_no) === String(sess.current_cand))
+        ? String(sess.current_cand) : "";
+      if (rawCand === "" && !rawId && savedCand) cand = savedCand;
+      else if (rawCand === "" && !rawId && !savedCand) {
+        const firstPending = ent.candidates.find(c => !getDecision(c.source_row_no));
+        cand = firstPending ? String(firstPending.source_row_no) : (ent.candidates[0] ? String(ent.candidates[0].source_row_no) : "");
+      } else if (rawCand === "" && rawId) {
+        const firstPending = ent.candidates.find(c => !getDecision(c.source_row_no));
+        cand = firstPending ? String(firstPending.source_row_no) : (ent.candidates[0] ? String(ent.candidates[0].source_row_no) : "");
+      }
+      updateSession({ current_code: code, current_cand: cand, current_queue: queueKey });
+      // 切换任务时草稿不串用
+      if (sess.draft_key !== code + ":" + cand) updateSession({ draft_key: code + ":" + cand, draft_decision: "", draft_reason: "" });
+      pushVisited();
+    }
+  }
+
+  if (error) {
+    err.innerHTML = '<div class="notice danger"><b>参数校验失败：</b>' + esc(error) + '</div>' +
+      '<a class="btn btn-primary" href="workbench.html">进入默认复核队列</a> ' +
+      '<a class="btn" href="enterprises.html">返回企业数据库</a>';
+    wb.style.display = "none";
+    return;
+  }
+
+  function taskFlat(key) {
+    const out = [];
+    queueEnterprises(key).forEach(e => e.candidates.forEach(c => out.push({ code: e.demo_code, cand: String(c.source_row_no) })));
+    return out;
+  }
+  function persistDraft() {
+    const reasonEl = document.getElementById("reason");
+    updateSession({ draft_key: code + ":" + cand, draft_decision: state.selectedDecision, draft_reason: reasonEl ? reasonEl.value : "" });
+  }
+  function pushVisited() {
+    const s = loadState().session;
+    const visited = (s.visited || []).slice();
+    const last = visited[visited.length - 1];
+    if (!last || last.code !== code || last.cand !== cand) visited.push({ code, cand });
+    if (visited.length > 100) visited.shift();
+    updateSession({ visited });
+  }
+  function navigate(nextCode, nextCand, keepQueue) {
+    persistDraft();
+    code = nextCode; cand = nextCand;
+    if (!keepQueue && !queueCodes(queueKey).includes(code)) queueKey = "all";
+    updateSession({ current_code: code, current_cand: cand, current_queue: queueKey,
+      draft_key: code + ":" + cand, draft_decision: "", draft_reason: "" });
+    state.queueComplete = false;
+    pushVisited();
+    render();
+  }
+  // 仅查找尚未保存判断、且未被暂时跳过的候选；绝不回到已保存任务
+  function findNext(tasks, idx, skipped) {
+    const n = tasks.length;
+    for (let step = 1; step <= n; step++) {
+      const t = tasks[(idx + step) % n];
+      if (skipped.includes(t.cand)) continue;
+      if (!getDecision(t.cand)) return t;
+    }
+    return null;
+  }
+  // 返回上一条：弹出当前项与其前一项，navigate 会把前一项重新压栈，避免两任务间循环
+  function findPrevVisited() {
+    const s = loadState().session;
+    const visited = (s.visited || []).slice();
+    while (visited.length && visited[visited.length - 1].code === code && visited[visited.length - 1].cand === cand) visited.pop();
+    const prev = visited.pop();
+    if (!prev) return null;
+    updateSession({ visited });
+    return prev;
+  }
+
+  const state = { selectedDecision: "", queueTab: queueKey, search: "", queueComplete: false };
+
+  function renderQueue() {
+    const qdef = D.stats.queues[queueKey], qs = queueStats(queueKey);
+    const list = queueEnterprises(queueKey).filter(e => {
+      if (!state.search) return true;
+      const k = state.search.toLowerCase();
+      return e.demo_code.toLowerCase().includes(k) || e.name.toLowerCase().includes(k);
+    });
+    const tabs = Object.keys(D.stats.queues).map(k => {
+      const q = D.stats.queues[k];
+      return '<div class="tab ' + (k === queueKey ? "active" : "") + '" data-queue="' + k + '">' +
+        q.label + ' ' + q.count + '</div>';
+    }).join("");
+    document.getElementById("wb").innerHTML =
+      '<aside class="wb-col wb-col-left">' +
+        '<div class="wb-head"><span class="wb-head-title">待核任务队列</span></div>' +
+        '<div class="tabs" id="queue-tabs">' + tabs + '</div>' +
+        '<div class="queue-search-box">' +
+          '<div class="tiny muted" id="queue-summary">' + qdef.label + ' ' + qs.enterprises + ' 家 · ' + qs.candidates + ' 条候选 · 已处理 ' + qs.processed + ' / 已完成 ' + qs.completed + '</div>' +
+          '<input type="text" id="queue-search" placeholder="筛选企业代码或名称" style="width:100%;margin-top:8px">' +
+        '</div>' +
+        '<div class="wb-body" id="queue-list" style="padding:10px"></div>' +
+      '</aside>' +
+      '<section class="wb-col" id="evidence-col"></section>' +
+      '<aside class="wb-col wb-col-right" id="review-col"></aside>';
+
+    document.querySelectorAll("#queue-tabs .tab").forEach(t => t.onclick = () => {
+      queueKey = t.dataset.queue;
+      state.queueTab = queueKey;
+      state.queueComplete = false;
+      const list2 = queueEnterprises(queueKey);
+      if (!list2.some(e => e.demo_code === code)) {
+        const first = list2[0];
+        if (first) {
+          const c = first.candidates.find(x => !getDecision(x.source_row_no)) || first.candidates[0];
+          navigate(first.demo_code, c ? String(c.source_row_no) : "", true);
+          return;
+        }
+      }
+      updateSession({ current_queue: queueKey });
+      render();
+    });
+    const sea = document.getElementById("queue-search");
+    sea.value = state.search;
+    sea.oninput = () => { state.search = sea.value; renderQueueList(); };
+    renderQueueList();
+  }
+
+  function renderQueueList() {
+    const list = queueEnterprises(queueKey).filter(e => {
+      if (!state.search) return true;
+      const k = state.search.toLowerCase();
+      return e.demo_code.toLowerCase().includes(k) || e.name.toLowerCase().includes(k);
+    });
+    document.getElementById("queue-list").innerHTML = list.map(e => {
+      const stt = enterpriseStats(e);
+      const a = e.semantic ? e.semantic.agreement : "";
+      const tagCls = a === "不一致" ? "danger" : a === "仅弱线索" ? "warn" : "neutral";
+      const tagText = a === "不一致" ? "方法冲突" : a === "仅弱线索" ? "仅弱线索" : a === "无关键词候选" ? "信息不足" : "自动分类";
+      return '<div class="queue-item ' + (e.demo_code === code ? "active" : "") + '" data-code="' + e.demo_code + '">' +
+        '<div class="queue-top"><span class="queue-code">' + e.demo_code + '</span><span class="tag ' + tagCls + '">' + tagText + '</span></div>' +
+        '<div class="queue-name">' + esc(e.name) + '</div>' +
+        '<div class="tiny muted">已处理 ' + stt.processed + '/' + stt.total + ' · 已完成 ' + stt.completed + '/' + stt.total + ' · ' + stt.status + '</div>' +
+        '<div class="progress-track"><div class="progress-fill light" style="width:' + (stt.total ? 100 * stt.processed / stt.total : 0) + '%"></div>' +
+        '<div class="progress-fill" style="width:' + (stt.total ? 100 * stt.completed / stt.total : 0) + '%;margin-top:-6px"></div></div></div>';
+    }).join("");
+    document.querySelectorAll(".queue-item").forEach(el => el.onclick = () => {
+      const ent = V.byCode(el.dataset.code);
+      const c = ent.candidates.find(x => !getDecision(x.source_row_no)) || ent.candidates[0];
+      navigate(ent.demo_code, c ? String(c.source_row_no) : "", true);
+    });
+  }
+
+  function renderEvidence() {
+    const ent = V.byCode(code), sm = ent.semantic || {}, stt = enterpriseStats(ent);
+    const strongHit = (sm.strong_hit || "").split("(")[0];
+    const topClass = (sm.top && sm.top["四大类"] && sm.top["四大类"][0]) || {};
+    const conflict = sm.agreement === "不一致";
+    const hist = loadState().history.filter(h => h.demo_code === code).slice().reverse();
+
+    document.getElementById("evidence-col").innerHTML =
+      '<div class="wb-head"><span class="wb-head-title">' + esc(ent.demo_code) + ' · ' + esc(ent.name) + '</span>' +
+        '<span class="card-sub">' + esc(ent.scenario) + '</span></div>' +
+      '<div class="wb-body">' +
+        '<div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">' +
+          labelTag(ent.label, ent.label_text) + agreementTag(sm.agreement) + statusTag(ent) +
+          '<span class="small muted">已处理 ' + stt.processed + '/' + stt.total + ' · 已完成 ' + stt.completed + '/' + stt.total + '</span>' +
+          '<button class="btn btn-sm" id="packet-btn" style="margin-left:auto">证据包</button>' +
+        '</div>' +
+        (conflict ? '<div class="notice danger compact"><b>需要人工复核：</b>关键词首选「' + esc(strongHit) +
+          '」与文本匹配首选「' + esc(topClass.name) + '」（' + esc(topClass.score) + '）不一致，请结合下方证据定性。</div>' : "") +
+        (sm.agreement === "仅弱线索" || sm.agreement === "无关键词候选" ? '<div class="notice warn compact"><b>证据不足：</b>实际生效阈值不适用，请结合经营范围与专利判断是否补充证据或排除。</div>' : "") +
+        '<div class="section-label">经营范围（实际命中词高亮）</div>' +
+        '<div class="scope-box">' + highlightScope(ent) + '</div>' +
+        '<div class="section-label">匹配结果对照</div>' +
+        '<div class="table-wrap"><table><thead><tr><th>方法</th><th>首选结果</th><th>相似度 / 阈值</th></tr></thead><tbody>' +
+          '<tr><td>强/弱分级关键词</td><td>' + esc(strongHit || "无强关键词候选") + '</td><td class="small">' + esc(sm.strong_hit || "—") + '</td></tr>' +
+          '<tr><td>TF-IDF 文本相似度</td><td><b>' + esc(topClass.name || "—") + '</b></td><td class="score">' + esc(topClass.score || "—") + '</td></tr>' +
+          '<tr><td>实际生效阈值</td><td><b>' + esc(sm.effective_threshold || "—") + '</b></td><td class="small">参考 ' + esc(sm.reference_threshold || "0.2000") + '</td></tr>' +
+        '</tbody></table></div>' +
+        '<p class="small muted" style="margin:7px 0 0">' + esc(sm.effective_rule || "") +
+          ' · <a href="guide.html#threshold">阈值说明</a></p>' +
+        '<div class="section-label">专利证据（' + ent.patents.length + ' 条）</div>' +
+        (ent.patents.length ? ent.patents.map((pt, i) =>
+          '<details ' + (i === 0 ? "open" : "") + '><summary><span class="tag ' + (pt.match_level === "A" ? "ok" : "info") + '">' + esc(pt.match_level) +
+          '</span> ' + esc(pt.patent_title) + ' <span class="small muted mono">' + esc(pt.patent_key) + '</span></summary>' +
+          '<div class="detail-body small">申请人：' + esc(pt.original_applicant) + ' · 环节/主题：' + esc(pt.segment_code) + ' / ' + esc(pt.topic_code) +
+          ' · 申请日：' + esc(pt.application_date) + '<br/>' + esc(pt.abstract) + '</div></details>').join("")
+          : '<div class="small muted">暂无关联模拟专利证据</div>') +
+        '<div class="section-label">历史复核记录（本企业 ' + hist.length + ' 条）</div>' +
+        (hist.length ? hist.map(h =>
+          '<div class="notice ok compact" style="margin-bottom:6px"><b class="mono">' + esc(h.segment_code) + '</b> ' + esc(h.segment_name) +
+          ' · ' + esc(h.previous_decision) + ' → ' + decisionTag(h.decision) +
+          '<div class="small">理由：' + esc(h.reason || "—") + ' · ' + esc(h.reviewer) + ' · ' + esc(h.reviewed_at) + '</div></div>').join("")
+          : '<div class="small muted">暂无修改记录</div>') +
+      '</div>';
+    document.getElementById("packet-btn").onclick = () => packetModal(ent);
+  }
+
+  function completionStats() {
+    const tasks = taskFlat(queueKey);
+    const pendingSkip = (loadState().session.skipped || []).filter(x => !getDecision(x));
+    let processed = 0, completed = 0, deferred = 0;
+    tasks.forEach(t => {
+      const d = getDecision(t.cand);
+      if (!d) return;
+      processed++;
+      if (isDefinite(d)) completed++;
+      else if (isDeferred(d)) deferred++;
+    });
+    const deferredTasks = tasks.filter(t => { const d = getDecision(t.cand); return d && isDeferred(d); });
+    return { total: tasks.length, processed, completed, deferred, skipped: pendingSkip.length, pendingSkip, deferredTasks };
+  }
+
+  function renderComplete() {
+    const q = completionStats();
+    const title = q.skipped > 0 ? "当前队列已无待处理任务" : "当前复核队列已处理完毕";
+    return {
+      body: '<div class="complete-state">' +
+        '<div class="complete-icon">✓</div>' +
+        '<div class="complete-title">' + title + '</div>' +
+        '<div class="complete-sub">' + esc(D.stats.queues[queueKey].label) + ' · 共 ' + q.total + ' 条候选环节' +
+        (q.skipped ? ' · 其中 ' + q.skipped + ' 条为暂时跳过、尚未保存判断' : '') + '</div>' +
+        '<div class="complete-metrics">' +
+          '<div><div class="v">' + q.processed + '</div><div class="l">本次已处理</div></div>' +
+          '<div><div class="v">' + q.completed + '</div><div class="l">形成明确结论</div></div>' +
+          '<div><div class="v">' + q.deferred + '</div><div class="l">待补充证据</div></div>' +
+          '<div><div class="v">' + q.skipped + '</div><div class="l">暂时跳过</div></div>' +
+        '</div>' +
+        '<div class="tiny muted" style="margin-top:14px;line-height:1.7">系统不会自动重新进入已完成任务。如需修订判断，可从左侧队列选择企业，或前往复核记录。</div>' +
+        '</div>',
+      foot: '<div class="wb-actions">' +
+        '<a class="btn btn-primary" href="reviews.html">查看复核记录</a>' +
+        ((q.pendingSkip.length || q.deferredTasks.length) ? '<button class="btn" id="handle-deferred">' +
+          '处理暂缓任务（' + (q.pendingSkip.length + q.deferredTasks.length) + '）</button>' : '') +
+        '<a class="btn" href="index.html">返回工作概览</a>' +
+        '</div>'
+    };
+  }
+
+  function renderReview() {
+    if (state.queueComplete) {
+      const complete = renderComplete();
+      document.getElementById("review-col").innerHTML =
+        '<div class="wb-head"><span class="wb-head-title">队列完成</span><span class="card-sub">' + esc(D.stats.queues[queueKey].label) + '</span></div>' +
+        '<div class="wb-body">' + complete.body + '</div>' +
+        '<div class="wb-foot">' + complete.foot + '</div>';
+      const handleDef = document.getElementById("handle-deferred");
+      if (handleDef) handleDef.onclick = () => {
+        const q = completionStats();
+        const skipSet = new Set(q.pendingSkip);
+        const target = q.pendingSkip.length ? taskFlat(queueKey).find(t => skipSet.has(t.cand)) : q.deferredTasks[0];
+        if (!target) { toast("当前没有待处理的暂缓任务"); return; }
+        if (q.pendingSkip.length) {
+          const st = loadState();
+          st.session.skipped = (st.session.skipped || []).filter(x => !skipSet.has(x));
+          saveState(st);
+        }
+        navigate(target.code, target.cand, true);
+      };
+      return;
+    }
+    const ent = V.byCode(code), stt = enterpriseStats(ent);
+    const c = ent.candidates.find(x => String(x.source_row_no) === String(cand));
+    const idx = c ? ent.candidates.findIndex(x => x.source_row_no === c.source_row_no) + 1 : 0;
+    const existingRec = c ? getDecisionRecord(c.source_row_no) : null;
+    const sessNow = loadState().session;
+    const draftKey = code + ":" + cand;
+    const draft = sessNow.draft_key === draftKey ? sessNow : null;
+    state.selectedDecision = existingRec ? existingRec.decision : (draft && draft.draft_decision ? draft.draft_decision : "");
+    const reasonVal = existingRec ? existingRec.reason : (draft ? draft.draft_reason : "");
+
+    const decisionHtml = V.DECISION_OPTIONS.map(([v, desc]) =>
+      '<label class="radio-item ' + (state.selectedDecision === v ? "checked" : "") + '">' +
+      '<input type="radio" name="decision" value="' + v + '" ' + (state.selectedDecision === v ? "checked" : "") + '>' +
+      '<span><span class="radio-title">' + v + '</span><br/><span class="radio-desc">' + desc + '</span></span></label>').join("");
+    const reviewBody = c ? (
+      '<div class="section-label">当前候选环节（' + idx + '/' + ent.candidates.length + '）</div>' +
+      '<div class="scope-box" style="padding:10px 12px;font-size:13px"><b class="mono">' + esc(c.segment_code) + '</b> ' + esc(c.segment_name) +
+        '<div class="small muted">' + esc(c.category_name) + ' · ' + esc(c.lead_status) + ' · 层级 ' + esc(c.highest_match_level) + '</div></div>' +
+      '<div class="small muted" style="margin-top:6px">' + esc(c.automatic_basis) + '</div>' +
+      '<div class="decision-metrics" style="margin-top:14px">' +
+        '<div class="mini-metric"><div class="v">' + stt.processed + '/' + stt.total + '</div><div class="l">已处理环节</div></div>' +
+        '<div class="mini-metric"><div class="v">' + stt.completed + '/' + stt.total + '</div><div class="l">已形成明确结论</div></div>' +
+      '</div>' +
+      '<div class="tiny muted" style="margin:-6px 0 12px">企业状态：<b>' + stt.status + '</b>' +
+        (stt.deferred ? '（' + stt.deferred + ' 条暂缓判断，待补充证据）' : '') + '</div>' +
+      '<div class="section-label">复核结论</div>' +
+      '<div id="radio-group">' + decisionHtml + '</div>' +
+      '<div class="section-label">复核理由（必填）</div>' +
+      '<textarea id="reason" placeholder="结合经营范围、专利证据与匹配方法填写判断依据…">' + esc(reasonVal) + '</textarea>' +
+      '<div class="tiny muted" style="margin-top:8px">企业级多环节需分别判断；保存「待核」属于暂缓判断，不计入已完成。</div>'
+    ) : '<div class="empty"><div class="empty-title">当前企业无候选环节</div><div>可从左侧队列切换其他企业</div></div>';
+    const actionsHtml = c ? (
+      '<div class="wb-actions">' +
+        '<button class="btn btn-primary" id="save-next">保存并下一条</button>' +
+        '<div class="wb-row-actions"><button class="btn" id="skip-btn" style="flex:1">暂时跳过</button>' +
+        '<button class="btn" id="prev-btn" style="flex:1">返回上一条</button></div>' +
+      '</div>'
+    ) : '';
+    document.getElementById("review-col").innerHTML =
+      '<div class="wb-head"><span class="wb-head-title">人工复核</span><span class="card-sub">环节级判断</span></div>' +
+      '<div class="wb-body">' + reviewBody + '</div>' +
+      '<div class="wb-foot">' + actionsHtml + '</div>';
+
+    document.querySelectorAll('input[name="decision"]').forEach(r => r.onchange = () => {
+      state.selectedDecision = r.value;
+      document.querySelectorAll(".radio-item").forEach(x => x.classList.toggle("checked", x.querySelector("input").checked));
+      persistDraft();
+    });
+    const reasonEl = document.getElementById("reason");
+    if (reasonEl) reasonEl.oninput = persistDraft;
+    const save = document.getElementById("save-next");
+    if (save) save.onclick = () => {
+      if (!state.selectedDecision) { toast("请先选择复核结论"); return; }
+      const reason = reasonEl.value.trim();
+      if (!reason) { toast("请填写复核理由，系统不会自动生成判断依据"); reasonEl.focus(); return; }
+      recordDecision(ent, c, state.selectedDecision, reason);
+      const st = loadState();
+      st.session.skipped = (st.session.skipped || []).filter(x => x !== String(c.source_row_no));
+      saveState(st);
+      toast("已保存 " + ent.demo_code + " / " + c.segment_code + "：" + state.selectedDecision);
+      advance();
+    };
+    const skip = document.getElementById("skip-btn");
+    if (skip) skip.onclick = () => {
+      const st = loadState();
+      st.session.skipped = (st.session.skipped || []).concat([String(c.source_row_no)]);
+      saveState(st);
+      toast("已暂时跳过，未保存判断");
+      advance();
+    };
+    const prev = document.getElementById("prev-btn");
+    if (prev) prev.onclick = () => {
+      const p = findPrevVisited();
+      if (p) navigate(p.code, p.cand, true);
+      else toast("没有更早的访问记录");
+    };
+  }
+
+  // 不再回到已保存任务；无未处理任务时展示队列完成状态
+  function advance() {
+    const tasks = taskFlat(queueKey);
+    const idx = tasks.findIndex(t => t.code === code && t.cand === String(cand));
+    const skipped = loadState().session.skipped || [];
+    const next = findNext(tasks, idx, skipped);
+    if (next) navigate(next.code, next.cand, true);
+    else {
+      state.queueComplete = true;
+      render();
+      toast("当前队列已无未处理的候选环节");
+    }
+  }
+
+  function render() {
+    const g = globalStats();
+    document.getElementById("global-progress").textContent =
+      '全局进度：已处理 ' + g.processed + '/' + g.total + ' · 已完成 ' + g.completed + '/' + g.total;
+    renderQueue(); renderEvidence(); renderReview();
+  }
+  render();
+})();
+</script>
+</body>
+</html>

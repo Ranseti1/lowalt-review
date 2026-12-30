@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>使用说明与数据声明 · 低空产业分类复核台</title>
+<link rel="stylesheet" href="assets/prototype.css">
+</head>
+<body>
+<main class="main" id="root"></main>
+
+<script src="assets/data.js"></script>
+<script src="assets/prototype.js"></script>
+<script>
+(function(){
+  const {D, esc, shell, toast, resetState} = window.V2;
+  shell("guide", '工作台 / <b>使用说明与数据声明</b>');
+  const s = D.stats;
+
+  document.getElementById("root").innerHTML = `
+  <div class="page-head">
+    <div>
+      <h1 class="page-title">使用说明与数据声明</h1>
+      <p class="page-desc">分类体系、方法说明、指标口径、数据边界与演示重置</p>
+    </div>
+    <div class="page-head-actions"><a class="btn btn-primary" href="workbench.html">进入复核工作台</a></div>
+  </div>
+
+  <div class="notice warn">
+    <b>数据边界：</b>本平台企业名称、统一社会信用代码、注册地址、经营范围与专利记录均为
+    <b>独立构造的虚拟数据（DEMO0001–DEMO0050）</b>，与真实企业、CSMAR 数据库及个人信息无关。
+    阈值均为<b>分级启发式阈值，仅用于功能验证，尚未经过独立人工标注数据集验证</b>；文本相似度是线索，不是正确概率。
+  </div>
+
+  <div class="grid-2">
+    <section class="card">
+      <div class="card-head"><h2 class="card-title">分类体系</h2><span class="card-sub">4 大类 / 12 环节 / 18 主题 · 独立构造</span></div>
+      <div class="card-body" style="padding:0">
+        <div class="table-wrap"><table><thead><tr><th>大类</th><th>环节代码与名称</th></tr></thead><tbody>
+          ${D.taxonomy.categories.map(cat => '<tr><td><b>' + esc(cat.name) + '</b><div class="small muted">' + esc(cat.code) + '</div></td><td>' +
+            D.taxonomy.segments.filter(x => x.category_code === cat.code).map(x => '<span class="tag neutral" style="margin:2px 4px 2px 0">' + esc(x.segment_code) + ' ' + esc(x.segment_name) + '</span>').join("") +
+            '</td></tr>').join("")}
+        </tbody></table></div>
+      </div>
+    </section>
+
+    <section class="card" id="threshold">
+      <div class="card-head"><h2 class="card-title">算法方法与实际生效阈值</h2><span class="card-sub">强/弱分级关键词 + TF-IDF 字符二元组余弦</span></div>
+      <div class="card-body">
+        <div class="table-wrap"><table><thead><tr><th>判断情境</th><th>实际生效阈值</th><th>全局参考阈值</th><th>企业数</th></tr></thead><tbody>
+          <tr><td>强关键词与文本首选一致</td><td class="mono"><b>0.1000</b></td><td class="mono">0.2000</td><td class="score">${s.agreement_distribution["一致"] || 0}</td></tr>
+          <tr><td>强关键词与文本首选不一致</td><td class="mono"><b>0.2000</b></td><td class="mono">0.2000</td><td class="score">${s.agreement_distribution["不一致"] || 0}</td></tr>
+          <tr><td>仅弱线索</td><td><b>不适用</b> <span class="tag info">口径修正</span></td><td class="mono">0.2000</td><td class="score">${s.agreement_distribution["仅弱线索"] || 0}</td></tr>
+          <tr><td>无关键词候选</td><td><b>不适用</b> <span class="tag info">口径修正</span></td><td class="mono">0.2000</td><td class="score">${s.agreement_distribution["无关键词候选"] || 0}</td></tr>
+        </tbody></table></div>
+        <p class="small muted" style="margin:10px 0 0">
+          无强关键词证据的 <b>${s.threshold_fixed_count}</b> 家企业直接进入人工待核，实际生效阈值显示为「不适用」，
+          0.2000 仅作全局参考阈值展示、不参与自动通过判定。涉及：${esc(s.threshold_fixed_codes.join("、"))}。
+        </p>
+        <div class="section-label">指标口径</div>
+        <p class="small" style="margin:0">
+          算法待核 <b>${s.algo_pending}</b> 家与方法冲突 <b>${s.method_conflict}</b> 家交集 <b>${s.conflict_pending_overlap}</b> 家，
+          并集为优先复核 <b>${s.priority_count}</b> 家（不可简单相加）。自动分类状态（${s.auto_classified}/${s.algo_pending}）、
+          多方法一致性（${s.agreement_distribution["一致"]}/${s.method_conflict}/${s.weak_only}/${s.no_keyword}）与
+          人工复核状态为三套独立指标。首页「自动分类结果」与「文本匹配首选」为不同口径，可切换对照。
+        </p>
+      </div>
+    </section>
+  </div>
+
+  <section class="card">
+    <div class="card-head"><h2 class="card-title">使用流程与演示重置</h2><span class="card-sub">含实现说明</span></div>
+    <div class="card-body">
+      <div class="kv-list">
+        <div class="kv-key">推荐演示路径</div><div class="kv-val">工作概览（切换分类口径）→ 企业数据库（筛选与分页）→ 企业详情（命中词高亮与三层排名）→ 复核工作台（三栏连续复核）→ 复核记录（修改前后对照）</div>
+        <div class="kv-key">两级复核粒度</div><div class="kv-val">企业级选择处理对象，环节级保存具体判断；区分未复核、复核中、待补充证据、已完成，并区分已处理数量与已完成数量。</div>
+        <div class="kv-key">断点恢复</div><div class="kv-val">本地保存当前队列、企业、候选环节、未提交的复核理由与跳过记录；重新进入工作台可恢复到操作位置。</div>
+        <div class="kv-key">本地模拟范围</div><div class="kv-val">本静态原型使用浏览器本地存储模拟复核结论与追加历史，不改动 V1.2.1 技术基线数据库。正式环境由 review_current / review_history 双表保存，并通过只读证据包接口提供 SHA-256 指纹；/reset-demo 重置两表及自增序号。</div>
+      </div>
+      <div style="margin-top:16px;display:flex;gap:10px">
+        <button class="btn" id="reset-local">清除本地演示记录并重置断点</button>
+        <a class="btn" href="index.html">返回工作概览</a>
+      </div>
+    </div>
+  </section>`;
+
+  document.getElementById("reset-local").onclick = () => { resetState(); toast("已清除本地演示记录与断点"); };
+})();
+</script>
+</body>
+</html>

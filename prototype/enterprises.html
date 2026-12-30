@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>企业数据库 · 低空产业分类复核台</title>
+<link rel="stylesheet" href="assets/prototype.css">
+</head>
+<body>
+<main class="main">
+  <div class="page-head">
+    <div>
+      <h1 class="page-title">企业数据库</h1>
+      <p class="page-desc">高频条件常驻、高级条件折叠 · 列表直接展示分类、对照与复核状态</p>
+    </div>
+    <div class="page-head-actions"><a class="btn btn-primary" href="workbench.html">进入复核工作台</a></div>
+  </div>
+
+  <div class="toolbar">
+    <div class="toolbar-row">
+      <div class="field"><input type="text" id="kw" placeholder="检索企业名称 / DEMO 代码 / 经营范围关键词"></div>
+      <div class="field"><label>预设情境</label><select id="scenario"></select></div>
+      <div class="field"><label>方法对照</label><select id="agreement">
+        <option value="">全部对照结果</option><option>一致</option><option>不一致</option><option>仅弱线索</option><option>无关键词候选</option>
+      </select></div>
+      <div class="field"><label>自动分类</label><select id="label">
+        <option value="">全部状态</option><option value="0">0 · 待核</option><option value="1">1 · 低空制造</option>
+        <option value="2">2 · 低空基建与信息服务</option><option value="3">3 · 低空运营</option><option value="4">4 · 低空配套</option>
+      </select></div>
+      <span class="advanced-toggle" id="adv-toggle">展开高级筛选 ▾</span>
+    </div>
+    <div class="toolbar-row advanced-panel" id="adv-panel">
+      <div class="field"><label>专利关联</label><select id="patents">
+        <option value="">全部</option><option value="any">有模拟专利证据</option><option value="none">无模拟专利证据</option>
+      </select></div>
+      <div class="field"><label>经营范围长度</label><select id="scope_length">
+        <option value="">全部</option><option value="long">较多 · 超过 100 字</option><option value="short">较少 · 1—100 字</option><option value="missing">未收录</option>
+      </select></div>
+      <div class="field"><label>重点标记</label><select id="listed">
+        <option value="">全部</option><option value="1">1 · 重点演示企业</option><option value="0">0 · 普通演示企业</option>
+      </select></div>
+      <div class="field"><label>证据层级</label><select id="level">
+        <option value="">全部</option><option>A</option><option>B</option><option>C</option><option>待核</option>
+      </select></div>
+      <button class="btn btn-sm" id="clear-btn">清空筛选</button>
+      <span class="toolbar-summary" id="result-summary"></span>
+    </div>
+  </div>
+
+  <section class="card">
+    <div class="card-head"><h2 class="card-title">企业列表</h2><span class="card-sub" id="list-sub"></span></div>
+    <div class="card-body" style="padding:0">
+      <div class="table-wrap"><table id="ent-table">
+        <thead><tr>
+          <th class="sortable" data-sort="demo_code">企业名称</th>
+          <th>自动分类</th><th>方法对照</th>
+          <th class="sortable" data-sort="patents">专利数量</th>
+          <th>人工复核</th><th>待核原因</th><th class="nowrap">操作</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <div class="pager" id="pager"></div>
+    </div>
+  </section>
+</main>
+
+<script src="assets/data.js"></script>
+<script src="assets/prototype.js"></script>
+<script>
+(function(){
+  const {D, esc, agreementTag, labelTag, statusTag, q, shell, enterpriseStats} = window.V2;
+  shell("enterprises", '工作台 / <b>企业数据库</b>');
+  const FILTER_KEY = "v201_enterprise_filters";
+  const FILTERS = ["kw","scenario","agreement","label","patents","scope_length","listed","level"];
+
+  document.getElementById("scenario").innerHTML = '<option value="">全部预设测试情境</option>' +
+    D.stats.scenario_options.map(s => '<option>' + esc(s) + '</option>').join("");
+
+  let saved = {};
+  try { saved = JSON.parse(sessionStorage.getItem(FILTER_KEY) || "{}"); } catch(e){}
+  const fromUrl = FILTERS.some(k => q(k) !== "");
+  FILTERS.forEach(k => { document.getElementById(k).value = fromUrl ? q(k) : (saved[k] || ""); });
+  let page = fromUrl ? 1 : (Number(saved.page) || 1);
+  let sortKey = saved.sortKey || "demo_code", sortAsc = saved.sortAsc !== false;
+
+  function saveFilters() {
+    const obj = { page };
+    FILTERS.forEach(k => obj[k] = document.getElementById(k).value);
+    obj.sortKey = sortKey; obj.sortAsc = sortAsc;
+    sessionStorage.setItem(FILTER_KEY, JSON.stringify(obj));
+  }
+  document.getElementById("adv-toggle").onclick = function(){
+    const p = document.getElementById("adv-panel");
+    p.classList.toggle("open");
+    this.textContent = p.classList.contains("open") ? "收起高级筛选 ▴" : "展开高级筛选 ▾";
+  };
+  document.getElementById("clear-btn").onclick = function(){
+    FILTERS.forEach(k => document.getElementById(k).value = "");
+    page = 1; render();
+  };
+  document.querySelectorAll("th.sortable").forEach(th => th.onclick = () => {
+    const k = th.dataset.sort;
+    if (sortKey === k) sortAsc = !sortAsc; else { sortKey = k; sortAsc = true; }
+    render();
+  });
+
+  function pendingReason(e) {
+    const a = e.semantic ? e.semantic.agreement : "";
+    if (a === "不一致") return "关键词与文本首选冲突，需人工定性";
+    if (a === "仅弱线索") return "仅弱关键词线索，证据不足";
+    if (a === "无关键词候选") return "无关键词候选，信息不足";
+    if (e.label === 0) return e.pending_issue ? e.pending_issue.slice(0, 34) + "…" : "自动分类待核";
+    return "无异常 · 自动分类候选";
+  }
+  function render() {
+    saveFilters();
+    const kw = document.getElementById("kw").value.trim().toLowerCase();
+    const f = id => document.getElementById(id).value;
+    let rows = D.enterprises.filter(e => {
+      if (kw && !(e.name.toLowerCase().includes(kw) || e.demo_code.toLowerCase().includes(kw) || e.business_scope.toLowerCase().includes(kw) || e.scenario.toLowerCase().includes(kw))) return false;
+      if (f("scenario") && e.scenario !== f("scenario")) return false;
+      if (f("agreement") && (!e.semantic || e.semantic.agreement !== f("agreement"))) return false;
+      if (f("label") && String(e.label) !== f("label")) return false;
+      if (f("patents") === "any" && e.patents.length === 0) return false;
+      if (f("patents") === "none" && e.patents.length > 0) return false;
+      if (f("listed") && String(e.listed_flag) !== f("listed")) return false;
+      if (f("scope_length") === "long" && !(e.scope_length > 100)) return false;
+      if (f("scope_length") === "short" && !(e.scope_length >= 1 && e.scope_length <= 100)) return false;
+      if (f("scope_length") === "missing" && e.scope_length !== 0) return false;
+      if (f("level") && !(e.candidates.some(c => c.highest_match_level === f("level")))) return false;
+      return true;
+    });
+    rows.sort((a,b) => {
+      const va = sortKey === "patents" ? a.patents.length : a.demo_code;
+      const vb = sortKey === "patents" ? b.patents.length : b.demo_code;
+      return (va < vb ? -1 : va > vb ? 1 : 0) * (sortAsc ? 1 : -1);
+    });
+    const size = D.stats.page_size;
+    const pages = Math.max(1, Math.ceil(rows.length / size));
+    page = Math.min(page, pages);
+    const slice = rows.slice((page - 1) * size, page * size);
+    document.getElementById("result-summary").textContent = "匹配 " + rows.length + " / " + D.stats.enterprise_total + " 家";
+    document.getElementById("list-sub").textContent = "共 " + rows.length + " 家 · 自动分类 " + D.stats.auto_classified + " / 待核 " + D.stats.algo_pending;
+    document.querySelector("#ent-table tbody").innerHTML = slice.length ? slice.map(e => {
+      const st = enterpriseStats(e);
+      const reason = pendingReason(e);
+      const isPending = e.label === 0 || (e.semantic && e.semantic.agreement !== "一致");
+      return '<tr><td class="nowrap"><a class="code" href="enterprise-detail.html?id=' + e.demo_code + '">' + e.demo_code + '</a> ' +
+        esc(e.name) + '<div class="small muted">' + esc(e.scenario) + '</div></td>' +
+        '<td>' + labelTag(e.label, e.label_text) + '</td>' +
+        '<td>' + agreementTag(e.semantic ? e.semantic.agreement : "") + '</td>' +
+        '<td class="score">' + e.patents.length + '</td>' +
+        '<td>' + statusTag(e) + '<div class="tiny muted">已处理 ' + st.processed + '/' + st.total + ' · 已完成 ' + st.completed + '/' + st.total + '</div></td>' +
+        '<td class="small ' + (isPending ? "" : "muted") + '">' + esc(reason) + '</td>' +
+        '<td class="nowrap"><a class="btn btn-sm" href="enterprise-detail.html?id=' + e.demo_code + '">查看</a> ' +
+        '<a class="btn btn-sm ' + (isPending ? "btn-primary" : "") + '" href="workbench.html?id=' + e.demo_code + '">' +
+        (isPending ? "去复核" : "抽查复核") + '</a></td></tr>';
+    }).join("") : '<tr><td colspan="7"><div class="empty"><div class="empty-title">没有符合条件的企业</div><div>请调整检索词或筛选条件</div></div></td></tr>';
+    document.getElementById("pager").innerHTML = rows.length ?
+      '<span>第 ' + page + ' / ' + pages + ' 页 · 每页 ' + size + ' 条</span>' +
+      '<button class="btn btn-sm" id="prev-page" ' + (page <= 1 ? "disabled" : "") + '>上一页</button>' +
+      '<button class="btn btn-sm" id="next-page" ' + (page >= pages ? "disabled" : "") + '>下一页</button>' : "";
+    const prev = document.getElementById("prev-page"), next = document.getElementById("next-page");
+    if (prev) prev.onclick = () => { page--; render(); window.scrollTo(0, 0); };
+    if (next) next.onclick = () => { page++; render(); window.scrollTo(0, 0); };
+  }
+  FILTERS.forEach(id => {
+    document.getElementById(id).addEventListener("input", () => { page = 1; render(); });
+    document.getElementById(id).addEventListener("change", () => { page = 1; render(); });
+  });
+  render();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>企业详情 · 低空产业分类复核台</title>
+<link rel="stylesheet" href="assets/prototype.css">
+</head>
+<body>
+<main class="main" id="root"></main>
+
+<script src="assets/data.js"></script>
+<script src="assets/prototype.js"></script>
+<script>
+(function(){
+  const {D, esc, agreementTag, labelTag, statusTag, decisionTag, highlightScope, q, shell,
+         packetModal, enterpriseStats, getDecision} = window.V2;
+  const code = q("id", "");
+  const ent = window.V2.byCode(code);
+  shell("enterprises", '工作台 / 企业数据库 / <b>' + esc(code || "企业详情") + '</b>',
+        '<a class="top-link" href="enterprises.html">← 返回列表（保留筛选）</a>');
+
+  if (!ent) {
+    document.getElementById("root").innerHTML =
+      '<div class="notice danger"><b>企业不存在：</b>未找到编号 <b>' + esc(code || "（空）") +
+      '</b> 对应的企业，请返回企业数据库重新选择。</div>' +
+      '<a class="btn btn-primary" href="enterprises.html">返回企业数据库</a>';
+    return;
+  }
+
+  const sm = ent.semantic || {}, kw = ent.keyword_evidence || {}, st = enterpriseStats(ent);
+  const topClass = (sm.top && sm.top["四大类"] && sm.top["四大类"][0]) || {};
+
+  function scoreRows(task) {
+    const list = sm.top ? (sm.top[task] || []) : [];
+    return '<div class="table-wrap"><table><thead><tr><th>排名</th><th>代码</th><th>候选</th><th class="nowrap" style="text-align:right">相似度</th></tr></thead><tbody>' +
+      list.map(r => '<tr><td>' + r.rank + '</td><td class="code">' + esc(r.code) + '</td><td>' + esc(r.name) +
+        '</td><td class="score">' + esc(r.score) + '</td></tr>').join("") + '</tbody></table></div>';
+  }
+
+  document.getElementById("root").innerHTML = `
+  <div class="page-head">
+    <div>
+      <h1 class="page-title">${esc(ent.demo_code)} · ${esc(ent.name)}</h1>
+      <p class="page-desc">${esc(ent.scenario)} · 企业详情为「企业数据库」二级页面</p>
+    </div>
+    <div class="page-head-actions">
+      <button class="btn" id="packet-btn">查看证据包</button>
+      <a class="btn btn-primary" href="workbench.html?id=${ent.demo_code}">进入复核工作台 →</a>
+    </div>
+  </div>
+
+  <div class="notice ${sm.agreement === "不一致" ? "danger" : sm.agreement === "一致" ? "ok" : "warn"}">
+    <b>自动分类：</b>${labelTag(ent.label, ent.label_text)} &nbsp;
+    <b>方法对照：</b>${agreementTag(sm.agreement)} &nbsp;
+    <b>人工复核：</b>${statusTag(ent)}（已处理 ${st.processed}/${st.total} · 已完成 ${st.completed}/${st.total}）
+    <span style="float:right" class="small">三套状态相互独立</span>
+  </div>
+
+  <div class="grid-2" style="margin-bottom:18px">
+    <section class="card">
+      <div class="card-head"><h2 class="card-title">企业基本信息</h2><span class="card-sub">虚拟演示主体</span></div>
+      <div class="card-body">
+        <div class="kv-list">
+          <div class="kv-key">演示代码</div><div class="kv-val mono">${esc(ent.demo_code)}</div>
+          <div class="kv-key">虚拟统一社会信用代码</div><div class="kv-val mono">${esc(ent.social_credit_code)}</div>
+          <div class="kv-key">注册地 / 城市</div><div class="kv-val">${esc(ent.registered_address)}（${esc(ent.city)}）</div>
+          <div class="kv-key">成立日期 / 状态</div><div class="kv-val">${esc(ent.registration_date)} · ${esc(ent.enterprise_state)}</div>
+          <div class="kv-key">重点标记</div><div class="kv-val">${ent.listed_flag ? "1 · 重点演示企业" : "0 · 普通演示企业"}</div>
+          <div class="kv-key">预设测试情境</div><div class="kv-val">${esc(ent.scenario)}</div>
+        </div>
+        <div class="section-label">经营范围（实际命中词高亮）</div>
+        <div class="scope-box">${highlightScope(ent)}</div>
+        <div class="small muted" style="margin-top:8px">命中词：${kw.matched_keywords.length ? esc(kw.matched_keywords.join("、")) : "无"} · 上下文词：${kw.context_scope_words.length ? esc(kw.context_scope_words.join("、")) : "无"}</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2 class="card-title">匹配结果对照与阈值口径</h2><span class="card-sub">证据版本 ${esc(sm.evidence_version || "")}</span></div>
+      <div class="card-body">
+        <div class="kv-list">
+          <div class="kv-key">关键词强命中</div><div class="kv-val">${esc(sm.strong_hit || "无")}</div>
+          <div class="kv-key">弱关键词线索</div><div class="kv-val">${esc(sm.weak_clue || "无")}</div>
+          <div class="kv-key">关键词首选</div><div class="kv-val"><b>${esc((kw.segment_codes || [])[0] || "无强关键词候选")}</b></div>
+          <div class="kv-key">文本匹配首选</div><div class="kv-val"><b>${esc(topClass.name || "—")}</b>（${esc(topClass.score || "—")}）</div>
+          <div class="kv-key">实际生效阈值</div><div class="kv-val"><b>${esc(sm.effective_threshold || "—")}</b>${ent.threshold_fixed ? ' <span class="tag info">不适用</span>' : ""}</div>
+          <div class="kv-key">全局参考阈值</div><div class="kv-val mono">${esc(sm.reference_threshold || "0.2000")}（仅作展示）</div>
+        </div>
+        <div class="section-label">生效规则</div>
+        <div class="notice compact" style="margin:0">${esc(sm.effective_rule || "")}。${esc(sm.rule_note || "")}</div>
+        <details style="margin-top:10px"><summary>方法说明与阈值验证状态</summary><div class="detail-body small">
+          ${esc(sm.method || "")}。${esc(sm.validation_status || "")}。相似度仅为文本线索，不是正确概率；结论须回到原始证据并经人工复核。
+        </div></details>
+      </div>
+    </section>
+  </div>
+
+  <section class="card">
+    <div class="card-head"><h2 class="card-title">TF-IDF 相似度排名证据</h2><span class="card-sub">前五名按数值降序 · 分数统一 6 位小数</span></div>
+    <div class="card-body">
+      ${["四大类","12环节","18主题"].map((task, i) => `
+      <details ${i === 0 ? "open" : ""}>
+        <summary>${task}候选 · 最高相似度 ${esc((sm.top && sm.top[task] && sm.top[task][0]) ? sm.top[task][0].score : "—")} · 前两名分差 ${esc((sm.gaps || {})[task] || "—")}</summary>
+        <div class="detail-body">
+          ${scoreRows(task)}
+          <div class="section-label">本层级首选候选对应的经营范围片段</div>
+          <div class="scope-box">${esc((sm.excerpts || {})[task] || "—")}</div>
+        </div>
+      </details>`).join("")}
+    </div>
+  </section>
+
+  <div class="grid-2">
+    <section class="card">
+      <div class="card-head"><h2 class="card-title">模拟专利证据</h2><span class="card-sub">共 ${ent.patents.length} 条</span></div>
+      <div class="card-body">
+        ${ent.patents.length ? ent.patents.map((pt, i) => `
+        <details ${i === 0 ? "open" : ""}>
+          <summary><span class="tag ${pt.match_level === "A" ? "ok" : "info"}">${esc(pt.match_level)}</span>
+            ${esc(pt.patent_title)} <span class="small muted mono">${esc(pt.patent_key)}</span></summary>
+          <div class="detail-body">
+            <div class="kv-list">
+              <div class="kv-key">模拟申请人</div><div class="kv-val">${esc(pt.original_applicant)}</div>
+              <div class="kv-key">关联环节 / 主题</div><div class="kv-val mono">${esc(pt.segment_code)} / ${esc(pt.topic_code)}</div>
+              <div class="kv-key">申请日 / IPC</div><div class="kv-val">${esc(pt.application_date)} · ${esc(pt.ipc)}</div>
+              <div class="kv-key">匹配依据</div><div class="kv-val">${esc(pt.match_basis)}</div>
+            </div>
+            <div class="section-label">模拟摘要</div><div>${esc(pt.abstract)}</div>
+          </div>
+        </details>`).join("") : '<div class="empty"><div class="empty-title">暂无关联模拟专利</div><div>需结合经营范围与文本相似度人工判断</div></div>'}
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2 class="card-title">候选环节与复核状态</h2><span class="card-sub">共 ${ent.candidates.length} 条 · 环节级粒度</span></div>
+      <div class="card-body" style="padding:0">
+        <div class="table-wrap"><table><thead><tr><th>环节</th><th>线索类型</th><th>层级</th><th>人工复核</th><th class="nowrap">操作</th></tr></thead><tbody>
+        ${ent.candidates.length ? ent.candidates.map(c => `<tr>
+          <td><b class="mono">${esc(c.segment_code)}</b> ${esc(c.segment_name)}<div class="small muted">${esc(c.category_name)}</div></td>
+          <td class="small">${esc(c.lead_status)}</td>
+          <td><span class="tag ${c.highest_match_level === "待核" ? "warn" : "ok"}">${esc(c.highest_match_level)}</span></td>
+          <td>${decisionTag(getDecision(c.source_row_no) || c.review)}</td>
+          <td class="nowrap"><a class="btn btn-sm" href="workbench.html?id=${ent.demo_code}&cand=${c.source_row_no}">定位复核</a></td>
+        </tr>`).join("") : '<tr><td colspan="5" class="muted">暂无候选环节</td></tr>'}
+        </tbody></table></div>
+      </div>
+    </section>
+  </div>`;
+  document.getElementById("packet-btn").onclick = () => packetModal(ent);
+})();
+</script>
+</body>
+</html>
